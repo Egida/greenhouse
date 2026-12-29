@@ -24,7 +24,7 @@ import (
 var (
 	upstreamStat = misc.PromFac.NewCounterVec(prometheus.CounterOpts{
 		Namespace: misc.MetricNS,
-		Name:      "upstream_hit_total",
+		Name:      "upstream_hits_total",
 		Help:      "Total requests hit upstream target",
 	}, []string{"target", "method", "status", "reason"})
 
@@ -35,8 +35,8 @@ var (
 
 	telemetryEnabled bool
 
-	inflightTotal  atomic.Int64
-	inflightCached atomic.Int64
+	inflightTotal   atomic.Int64
+	inflightCatched atomic.Int64 // stat of reqs not hitting upstream
 
 	fetchLatency = misc.PromFac.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: misc.MetricNS,
@@ -46,17 +46,24 @@ var (
 		// bucket number is logically bound by FetchTimeout
 		NativeHistogramBucketFactor: 1.1,
 	}, []string{"target", "has_error"})
+
+	blockedStat = misc.PromFac.NewCounterVec(prometheus.CounterOpts{
+		Namespace: misc.MetricNS,
+		Name:      "blocked_requests_total",
+		Help: "Total requests intercepted, " +
+			"challenged == false means a 401 code without body is returned",
+	}, []string{"trigger", "challenged"})
 )
 
 func ifc() ([]string, float64) {
-	return []string{"y"}, // cached = yes
-		float64(inflightCached.Load())
+	return []string{"true"},
+		float64(inflightCatched.Load())
 }
 
 func ifu() ([]string, float64) {
-	return []string{"n"}, // cached = no
+	return []string{"false"},
 		// not perfectly accurate
-		float64(inflightTotal.Load() - inflightCached.Load())
+		float64(inflightTotal.Load() - inflightCatched.Load())
 }
 
 type statWriter struct {
@@ -91,7 +98,7 @@ func hookStatistic(
 	}
 	fLabels := prometheus.Labels{
 		"target":    uLabels["target"],
-		"has_error": "n",
+		"has_error": "false",
 	}
 	start := time.Now()
 	return &statWriter{w, uLabels}, func(err error) {
@@ -99,7 +106,7 @@ func hookStatistic(
 		if uLabels["status"] == "" {
 			if err != nil {
 				uLabels["status"] = "error"
-				fLabels["has_error"] = "y"
+				fLabels["has_error"] = "true"
 			} else {
 				// implicit Write()?
 				uLabels["status"] = "200"
@@ -140,7 +147,7 @@ func Telemetry(shutdown func(*http.Server)) {
 	misc.WatchMulti(
 		"in_flight_requests",
 		"Current number of in-flight HTTP requests",
-		[]string{"cached"},
+		[]string{"reaching_upstream"},
 		[]func() ([]string, float64){ifc, ifu})
 
 	var mux *http.ServeMux

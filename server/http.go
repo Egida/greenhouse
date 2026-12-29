@@ -190,13 +190,20 @@ func handleDirect(
 		directRP.ServeHTTP(w, r)
 		return err
 	}
+	inflightCatched.Add(1)
+	defer inflightCatched.Add(-1)
 	debug(r, remark+" blocked by turnstile")
 	// don't display challenge for non-get requests
+	var challenged string
 	if r.Method != http.MethodGet {
+		challenged = "false"
 		w.WriteHeader(http.StatusUnauthorized)
-		return err
+	} else {
+		challenged = "true"
+		err = errors.Join(err, turnstile.Challenge(w))
 	}
-	return errors.Join(err, turnstile.Challenge(w))
+	blockedStat.WithLabelValues(remark, challenged).Inc()
+	return err
 }
 
 // cachedRP forwards cache-miss requests to upstream
@@ -229,6 +236,9 @@ func handleCached(w http.ResponseWriter, r *http.Request) (err error) {
 			errors.New("request (cache miss) timeout"))
 		defer cancel()
 		r = r.WithContext(ctx)
+	} else {
+		inflightCatched.Add(1)
+		defer inflightCatched.Add(-1)
 	}
 
 	switch state {
@@ -240,12 +250,22 @@ func handleCached(w http.ResponseWriter, r *http.Request) (err error) {
 		cw := &cacheWriter{w: w, e: entry}
 		// don't shadow the named return value
 		if pass, err := turnstile.CheckCookie(w, r); !pass {
+			inflightCatched.Add(1)
+			defer inflightCatched.Add(-1)
 			// write challenge page to entry
 			// so waiters don't get empty resp
-			err = errors.Join(err, turnstile.Challenge(cw))
+			var challenged string
+			if r.Method == http.MethodGet {
+				challenged = "true"
+				err = errors.Join(err, turnstile.Challenge(cw))
+			} else {
+				challenged = "false"
+				w.WriteHeader(http.StatusUnauthorized)
+			}
 			debug(r, "cache miss blocked by turnstile")
 			entry.Body = cw.buf.Bytes()
 			cache.Commit(entry, key, false)
+			blockedStat.WithLabelValues("cache miss", challenged).Inc()
 			return err
 		}
 
@@ -277,13 +297,12 @@ func handleCached(w http.ResponseWriter, r *http.Request) (err error) {
 		}
 		return err
 	default:
-		inflightCached.Add(1)
-		defer inflightCached.Add(-1)
 	}
 
 	intact, err := turnstile.IsIntact(w, r)
 	if !intact {
-		debug(r, "possible broken cached page")
+		blockedStat.WithLabelValues(
+			"possible broken cached page", "true").Inc()
 		return err
 	}
 	// serve from cache, avoid unnecessary chunked transfer
