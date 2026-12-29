@@ -192,7 +192,7 @@ func handleDirect(
 	}
 	inflightCatched.Add(1)
 	defer inflightCatched.Add(-1)
-	debug(r, remark+" blocked by turnstile")
+	debug(r, remark+" intercepted")
 	// don't display challenge for non-get requests
 	var challenged string
 	if r.Method != http.MethodGet {
@@ -223,7 +223,7 @@ var cachedRP = httputil.ReverseProxy{
 	},
 }
 
-func handleCached(w http.ResponseWriter, r *http.Request) (err error) {
+func handleCached(w http.ResponseWriter, r *http.Request) error {
 	key := keygen(r)
 	entry, state := cache.Get(key)
 
@@ -236,67 +236,20 @@ func handleCached(w http.ResponseWriter, r *http.Request) (err error) {
 			errors.New("request (cache miss) timeout"))
 		defer cancel()
 		r = r.WithContext(ctx)
-	} else {
-		inflightCatched.Add(1)
-		defer inflightCatched.Add(-1)
 	}
 
 	switch state {
 	case cache.Wait:
-		if err = entry.Wait(r.Context()); err != nil {
+		inflightCatched.Add(1)
+		defer inflightCatched.Add(-1)
+		if err := entry.Wait(r.Context()); err != nil {
 			return err
 		}
 	case cache.Miss:
-		cw := &cacheWriter{w: w, e: entry}
-		// don't shadow the named return value
-		if pass, err := turnstile.CheckCookie(w, r); !pass {
-			inflightCatched.Add(1)
-			defer inflightCatched.Add(-1)
-			// write challenge page to entry
-			// so waiters don't get empty resp
-			var challenged string
-			if r.Method == http.MethodGet {
-				challenged = "true"
-				err = errors.Join(err, turnstile.Challenge(cw))
-			} else {
-				challenged = "false"
-				w.WriteHeader(http.StatusUnauthorized)
-			}
-			debug(r, "cache miss blocked by turnstile")
-			entry.Body = cw.buf.Bytes()
-			cache.Commit(entry, key, false)
-			blockedStat.WithLabelValues("cache miss", challenged).Inc()
-			return err
-		}
-
-		debug(r, "cache miss")
-		w, record := hookStatistic(r, cw, "cache miss")
-		defer func() {
-			if e := recover(); e != nil {
-				err = &rpPanic{rcov: e}
-				cache.Commit(entry, key, false)
-			}
-			record(err)
-		}()
-		cachedRP.ServeHTTP(w, r)
-
-		entry.Body = cw.buf.Bytes()
-		// can be caused by implicit cw.Write?
-		if entry.StatusCode == 0 {
-			entry.StatusCode = http.StatusOK
-		}
-		cache.Commit(entry, key, !cw.filtered && !cw.tooBig)
-		err = cw.err
-		if err != nil {
-			err = fmt.Errorf("serving fresh response: %w", err)
-		}
-		if cw.tooBig {
-			err = errors.Join(err, fmt.Errorf(
-				"response body (%s) exceeds max size, can't be cached",
-				misc.ByteSize(len(cw.e.Body))))
-		}
-		return err
+		return handleMiss(entry, key, w, r)
 	default:
+		inflightCatched.Add(1)
+		defer inflightCatched.Add(-1)
 	}
 
 	intact, err := turnstile.IsIntact(w, r)
@@ -318,6 +271,64 @@ func handleCached(w http.ResponseWriter, r *http.Request) (err error) {
 	_, err = w.Write(entry.Body)
 	if err != nil {
 		err = fmt.Errorf("serving cached response: %w", err)
+	}
+	return err
+}
+
+func handleMiss(
+	ent *cache.Entry, key cache.Hash, w http.ResponseWriter, r *http.Request,
+) (err error) {
+	cw := &cacheWriter{w: w, e: ent}
+	remark := "cache miss"
+
+	pass, err := turnstile.CheckCookie(w, r)
+	if !pass {
+		debug(r, remark+" intercepted")
+		inflightCatched.Add(1)
+		defer inflightCatched.Add(-1)
+
+		// write challenge page / 401 to entry
+		// so coalesced waiters don't get empty resp
+		var challenged string
+		if r.Method == http.MethodGet {
+			challenged = "true"
+			err = errors.Join(err, turnstile.Challenge(cw))
+		} else {
+			challenged = "false"
+			cw.WriteHeader(http.StatusUnauthorized)
+		}
+		ent.Body = cw.buf.Bytes()
+		cache.Commit(ent, key, false)
+
+		blockedStat.WithLabelValues(remark, challenged).Inc()
+		return err
+	}
+
+	debug(r, remark)
+	w, record := hookStatistic(r, cw, remark)
+	defer func() {
+		if e := recover(); e != nil {
+			err = &rpPanic{rcov: e}
+			cache.Commit(ent, key, false)
+		}
+		record(err)
+	}()
+	cachedRP.ServeHTTP(w, r)
+
+	ent.Body = cw.buf.Bytes()
+	// can be caused by implicit cw.Write?
+	if ent.StatusCode == 0 {
+		ent.StatusCode = http.StatusOK
+	}
+	cache.Commit(ent, key, !cw.filtered && !cw.tooBig)
+	err = cw.err
+	if err != nil {
+		err = fmt.Errorf("serving fresh response: %w", err)
+	}
+	if cw.tooBig {
+		err = errors.Join(err, fmt.Errorf(
+			"response body (%s) exceeds max size, can't be cached",
+			misc.ByteSize(len(cw.e.Body))))
 	}
 	return err
 }
