@@ -22,11 +22,19 @@ var hashers = sync.Pool{
 	},
 }
 
-func init() {
+func InitSecret(str *string) {
+	secret, err := base64.StdEncoding.DecodeString(*str)
+	// don't generate new secret everytime,
+	// so issued cookies stay valid after program restart
+	if err == nil && len(secret) == 32 {
+		return
+	}
 	secret = make([]byte, 32)
 	rand.Read(secret)
+	*str = base64.StdEncoding.EncodeToString(secret)
 }
 
+// SignHMAC uses sha256 so the result sum is 32-byte
 func SignHMAC(data, sum []byte) []byte {
 	mac := hashers.Get().(hash.Hash)
 	defer hashers.Put(mac)

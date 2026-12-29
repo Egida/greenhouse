@@ -67,6 +67,7 @@ type everything struct {
 	Log       log       `json:"log" yaml:"log"`
 	Rules     rules     `json:"rules" yaml:"rules"`
 	Turnstile turnstile `json:"turnstile" yaml:"turnstile"`
+	Secret    string    `json:"secret" yaml:"secret"`
 }
 
 func (e everything) clone() everything {

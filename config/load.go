@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/goccy/go-yaml"
+
+	"github.com/klinoklaz/dddos/misc"
 )
 
 func Cache() *cache {
@@ -41,6 +43,7 @@ func LoadSimple(target string) (*everything, error) {
 	t, err := url.Parse(target)
 	if err == nil && t.Host != "" && t.Scheme != "" {
 		tmp.Rules.Target.Val = t
+		misc.InitSecret(&tmp.Secret)
 		cfg.Store(&tmp)
 		// return &tmp guarantees causality
 		return &tmp, nil
@@ -56,16 +59,20 @@ var (
 )
 
 func Dump(to io.Writer, JSON bool) error {
+	return dump(to, JSON, cfg.Load())
+}
+
+func dump(to io.Writer, JSON bool, data *everything) error {
 	if JSON {
 		je := json.NewEncoder(to)
 		je.SetEscapeHTML(false)
 		je.SetIndent("", "  ")
-		return je.Encode(cfg.Load())
+		return je.Encode(data)
 	} else {
 		ye := yaml.NewEncoder(to,
 			yaml.Indent(2), yaml.WithComment(savedComments))
 		defer ye.Close()
-		return ye.Encode(cfg.Load())
+		return ye.Encode(data)
 	}
 }
 
@@ -111,13 +118,19 @@ func ReloadFile(_ string) (*everything, error) {
 func LoadFile(file string) (*everything, error) {
 	savedFilePath, _ = filepath.Abs(file)
 
-	data, err := os.ReadFile(file)
+	cf, err := os.OpenFile(file, os.O_RDWR, 0)
+	var data []byte
+	if err == nil {
+		defer cf.Close()
+		data, err = io.ReadAll(cf)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("reading config: %w", err)
 	}
 
+	isJSON := strings.HasSuffix(file, ".json")
 	var tmp everything
-	if strings.HasSuffix(file, ".json") {
+	if isJSON {
 		err = json.Unmarshal(data, &tmp)
 	} else {
 		err = yaml.UnmarshalWithOptions(data, &tmp,
@@ -128,6 +141,7 @@ func LoadFile(file string) (*everything, error) {
 	} else if err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
+	cpy := tmp.clone()
 
 	for h, t := range tmp.Rules.Targets {
 		if !t.valid() {
@@ -188,6 +202,26 @@ func LoadFile(file string) (*everything, error) {
 	}
 	if !tmp.Server.FetchTimeout.valid() {
 		tmp.Server.FetchTimeout = Server().FetchTimeout
+	}
+
+	// set or generate secret used in cookies/tokens
+	misc.InitSecret(&tmp.Secret)
+	if cpy.Secret != tmp.Secret {
+		// cpy retains other info in user config, so
+		// if a version update changes default
+		// options the user won't be stuck with old values
+		cpy.Secret = tmp.Secret
+		err = cf.Truncate(0)
+		if err == nil {
+			_, err = cf.Seek(0, 0)
+		}
+		if err == nil {
+			err = dump(cf, isJSON, &cpy)
+		}
+		if err != nil {
+			return nil, fmt.Errorf(
+				"unable to save generated secret: %w", err)
+		}
 	}
 
 	cfg.Store(&tmp)

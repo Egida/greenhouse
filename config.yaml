@@ -112,3 +112,7 @@ turnstile:
   # reference your site_key config using __SITE_KEY__ or
   # embed site key directly in the file
   challenge_page: ""
+# Automatically generated, modifying it after program start
+# will cause dddos to lose track of all verified turnstile
+# sessions when restarted
+secret: ""
