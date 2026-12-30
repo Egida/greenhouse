@@ -88,10 +88,6 @@ var pool = store{
 }
 
 func evict() {
-	type item struct {
-		k Hash
-		v *Entry
-	}
 	// shrink the pool size to a portion of capacity
 	// to prevent constant triggering of eviction
 	goal := config.Cache().Capacity * 4 / 5
@@ -103,14 +99,14 @@ func evict() {
 		dups.mu.Unlock()
 	}()
 	// the easy way: sort + traverse
-	list := make([]item, 0, len(pool.data))
+	list := make([]Pair, 0, len(pool.data))
 	for k, v := range pool.data {
 		if v.admitted() {
-			list = append(list, item{k: k, v: v})
+			list = append(list, Pair{k, v})
 		}
 	}
-	slices.SortFunc(list, func(a, b item) int {
-		return a.v.cmp(b.v)
+	slices.SortFunc(list, func(a, b Pair) int {
+		return a.V.cmp(b.V)
 	})
 	// the actual deletion
 	for _, i := range list {
@@ -119,12 +115,12 @@ func evict() {
 		}
 		pool.evicted.Inc()
 		// bodies may be shared
-		if dups.delete(i.v) {
-			totalSizeEst -= len(i.v.Body)
+		if dups.delete(i.V) {
+			totalSizeEst -= len(i.V.Body)
 		}
-		delete(pool.data, i.k)
+		delete(pool.data, i.K)
 		// headers aren't shared, gauranteed to be gc'ed
-		totalSizeEst -= i.v.hSize()
+		totalSizeEst -= i.V.hSize()
 	}
 }
 
@@ -213,11 +209,11 @@ func Del(key Hash) {
 
 // Commit is called after a cache miss (which results in
 // new Entry being created) to resolve any inconsistent state
-func Commit(e *Entry, key Hash, admit bool) {
+func Commit(p *Pair, admit bool) {
 	if !admit {
-		close(*e.ready.Load())
+		close(*p.V.ready.Load())
 		pool.mu.Lock()
-		delete(pool.data, key)
+		delete(pool.data, p.K)
 		pool.mu.Unlock()
 		return
 	}
@@ -225,16 +221,16 @@ func Commit(e *Entry, key Hash, admit bool) {
 	defer func() {
 		// defered close assumes
 		// channel waiters don't hold any lock
-		close(*e.ready.Load())
-		e.admit()
+		close(*p.V.ready.Load())
+		p.V.admit()
 	}()
 	var sharedBody bool
 
 	dups.mu.Lock()
 	defer func() {
-		totalSizeEst += e.hSize()
+		totalSizeEst += p.V.hSize()
 		if !sharedBody {
-			totalSizeEst += len(e.Body)
+			totalSizeEst += len(p.V.Body)
 		}
 		// trigger eviction
 		if config.Cache().Capacity.Lt(totalSizeEst) {
@@ -247,16 +243,16 @@ func Commit(e *Entry, key Hash, admit bool) {
 	}()
 	// if body size is no bigger than pointer size,
 	// it's not worth deduplicating by saving a copy of *Entry
-	if len(e.Body) <= bits.UintSize/8 {
+	if len(p.V.Body) <= bits.UintSize/8 {
 		return
 	}
-	e.digest = xxh3.Hash128(e.Body)
-	list := dups.table[e.digest]
+	p.V.digest = xxh3.Hash128(p.V.Body)
+	list := dups.table[p.V.digest]
 	// merge duplication
 	if len(list) > 0 {
 		sharedBody = true
 		// that's why defer e.ready broadcast
-		e.Body = list[0].Body
+		p.V.Body = list[0].Body
 	}
-	dups.table[e.digest] = append(list, e)
+	dups.table[p.V.digest] = append(list, p.V)
 }

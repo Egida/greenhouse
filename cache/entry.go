@@ -134,6 +134,11 @@ type Entry struct {
 	digest Hash // Body hash, for deduplication
 }
 
+type Pair struct {
+	K Hash
+	V *Entry
+}
+
 func newEntry() *Entry {
 	e := &Entry{}
 	e.hit.init()

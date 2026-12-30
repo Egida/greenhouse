@@ -246,7 +246,7 @@ func handleCached(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	case cache.Miss:
-		return handleMiss(entry, key, w, r)
+		return handleMiss(&cache.Pair{K: key, V: entry}, w, r)
 	default:
 		inflightCatched.Add(1)
 		defer inflightCatched.Add(-1)
@@ -276,9 +276,9 @@ func handleCached(w http.ResponseWriter, r *http.Request) error {
 }
 
 func handleMiss(
-	ent *cache.Entry, key cache.Hash, w http.ResponseWriter, r *http.Request,
+	p *cache.Pair, w http.ResponseWriter, r *http.Request,
 ) (err error) {
-	cw := &cacheWriter{w: w, e: ent}
+	cw := &cacheWriter{w: w, e: p.V}
 	remark := "cache miss"
 
 	pass, err := turnstile.CheckCookie(w, r)
@@ -287,8 +287,8 @@ func handleMiss(
 		inflightCatched.Add(1)
 		defer inflightCatched.Add(-1)
 
-		// write challenge page / 401 to entry
-		// so coalesced waiters don't get empty resp
+		// write challenge page or 401 to p.V so coalesced
+		// waiters don't get uninitialized entry
 		var challenged string
 		if r.Method == http.MethodGet {
 			challenged = "true"
@@ -297,8 +297,8 @@ func handleMiss(
 			challenged = "false"
 			cw.WriteHeader(http.StatusUnauthorized)
 		}
-		ent.Body = cw.buf.Bytes()
-		cache.Commit(ent, key, false)
+		p.V.Body = cw.buf.Bytes()
+		cache.Commit(p, false)
 
 		blockedStat.WithLabelValues(remark, challenged).Inc()
 		return err
@@ -309,18 +309,18 @@ func handleMiss(
 	defer func() {
 		if e := recover(); e != nil {
 			err = &rpPanic{rcov: e}
-			cache.Commit(ent, key, false)
+			cache.Commit(p, false)
 		}
 		record(err)
 	}()
 	cachedRP.ServeHTTP(w, r)
 
-	ent.Body = cw.buf.Bytes()
+	p.V.Body = cw.buf.Bytes()
 	// can be caused by implicit cw.Write?
-	if ent.StatusCode == 0 {
-		ent.StatusCode = http.StatusOK
+	if p.V.StatusCode == 0 {
+		p.V.StatusCode = http.StatusOK
 	}
-	cache.Commit(ent, key, !cw.filtered && !cw.tooBig)
+	cache.Commit(p, !cw.filtered && !cw.tooBig)
 	err = cw.err
 	if err != nil {
 		err = fmt.Errorf("serving fresh response: %w", err)
