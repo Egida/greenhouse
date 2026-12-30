@@ -90,7 +90,8 @@ var pool = store{
 func evict() {
 	// shrink the pool size to a portion of capacity
 	// to prevent constant triggering of eviction
-	goal := config.Cache().Capacity * 4 / 5
+	cfg := config.Cache()
+	goal := cfg.Capacity * 4 / 5
 
 	pool.mu.Lock()
 	dups.mu.Lock()
@@ -99,14 +100,14 @@ func evict() {
 		dups.mu.Unlock()
 	}()
 	// the easy way: sort + traverse
-	list := make([]Pair, 0, len(pool.data))
+	list := make([]*Pair, 0, len(pool.data))
 	for k, v := range pool.data {
 		if v.admitted() {
-			list = append(list, Pair{k, v})
+			list = append(list, &Pair{k, v})
 		}
 	}
-	slices.SortFunc(list, func(a, b Pair) int {
-		return a.V.cmp(b.V)
+	slices.SortFunc(list, func(a, b *Pair) int {
+		return a.V.cmp(b.V, cfg.PinNonHTML)
 	})
 	// the actual deletion
 	for _, i := range list {

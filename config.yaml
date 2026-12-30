@@ -4,10 +4,17 @@ cache:
   # Max size of a single cacheable response body, default
   # is 75% capacity if left unset or set as <= 0
   max_body: 225.00MB
+  # Useful when critical page assets are pseudo-static,
+  # otherwise caching static assets is not recommended in
+  # the first place. If html & non-html both sit in cache,
+  # non-html assets can be evicted before a page itself,
+  # and visitors will temporarily see a broken page. This
+  # option prevents assets being evicted before html
+  pin_non_html: false
 server:
   # Bind the server to this address, specifying only the
   # port is equivalent to "0.0.0.0:port". You can also
-  # specify a UDS path using "unix:/foo/bar.sock". Not
+  # specify a UDS path like "unix:/foo/bar.sock". Not
   # affected by reload
   listen_addr: :3456
   # Max wait time between 2 requests when using keep-alive

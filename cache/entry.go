@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -149,7 +150,22 @@ func newEntry() *Entry {
 
 // cmp defines ordering of entries in LFU eviction
 // (not concurrent safe)
-func (e *Entry) cmp(ee *Entry) int {
+func (e *Entry) cmp(ee *Entry, pinNonHTML bool) int {
+	if pinNonHTML {
+		isHTML1 := strings.HasPrefix(
+			strings.ToLower(
+				e.Header.Get("Content-Type")), "text/html")
+		isHTML2 := strings.HasPrefix(
+			strings.ToLower(
+				ee.Header.Get("Content-Type")), "text/html")
+		// html is before non-html
+		if !isHTML1 && isHTML2 {
+			return 1
+		}
+		if isHTML1 && !isHTML2 {
+			return -1
+		}
+	}
 	return int(int64(e.hit.realtime()) - int64(ee.hit.realtime()))
 }
 
