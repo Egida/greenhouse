@@ -9,9 +9,10 @@ import (
 )
 
 type cache struct {
-	Capacity   memory `json:"capacity" yaml:"capacity"`
-	MaxBody    memory `json:"max_body" yaml:"max_body"`
-	PinNonHTML bool   `json:"pin_non_html" yaml:"pin_non_html"`
+	Capacity   memory   `json:"capacity" yaml:"capacity"`
+	MaxBody    memory   `json:"max_body" yaml:"max_body"`
+	Expire     duration `json:"expire" yaml:"expire"`
+	PinNonHTML bool     `json:"pin_non_html" yaml:"pin_non_html"`
 }
 
 type server struct {

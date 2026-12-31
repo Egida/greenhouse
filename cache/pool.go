@@ -65,8 +65,7 @@ type store struct {
 	hit, miss prometheus.Counter
 }
 
-// pool is the main cache pool.
-// locking order is before dups
+// pool is the main cache pool. locking order is before dups
 var pool = store{
 	data:     make(map[Hash]*Entry),
 	sigEvict: make(chan misc.Void, 1),
@@ -107,7 +106,10 @@ func evict() {
 		}
 	}
 	slices.SortFunc(list, func(a, b *Pair) int {
-		return a.V.cmp(b.V, cfg.PinNonHTML)
+		return a.V.cmp(b.V,
+			// pass the config local copy,
+			// ensure sorting consistency
+			cfg.PinNonHTML, cfg.Expire.Val)
 	})
 	// the actual deletion
 	for _, i := range list {
@@ -171,15 +173,21 @@ func Get(key Hash) (e *Entry, state int8) {
 	pool.mu.RLock()
 	e = pool.data[key]
 	// direct hit
-	if e != nil {
+	if e != nil && !e.expired(
+		config.Cache().Expire.Val,
+	) {
 		pool.mu.RUnlock()
 		return e, afterFound(e)
 	}
 	pool.mu.RUnlock()
+	// lazy delete expired entry
+	if e != nil {
+		Del(key)
+	}
 	// try again
 	pool.mu.Lock()
 	e = pool.data[key]
-	// inited by someone else
+	// created by someone else
 	if e != nil {
 		pool.mu.Unlock()
 		return e, afterFound(e)

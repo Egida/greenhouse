@@ -130,9 +130,10 @@ type Entry struct {
 	Header     http.Header
 	StatusCode int
 
-	ready  atomic.Pointer[chan misc.Void]
-	hit    counter
-	digest Hash // Body hash, for deduplication
+	ready    atomic.Pointer[chan misc.Void]
+	hit      counter
+	digest   Hash // Body hash, for deduplication
+	creation uint32
 }
 
 type Pair struct {
@@ -145,26 +146,42 @@ func newEntry() *Entry {
 	e.hit.init()
 	ch := make(chan misc.Void)
 	e.ready.Store(&ch)
+	// not using pre-calculated expiration so
+	// config change takes effect uniformly
+	e.creation = clock.Load()
 	return e
 }
 
+func (e *Entry) expired(exp time.Duration) bool {
+	if exp <= 0 {
+		return false
+	}
+	age := clock.Load() - e.creation
+	return age > uint32(exp.Seconds())
+}
+
 // cmp defines ordering of entries in LFU eviction
-// (not concurrent safe)
-func (e *Entry) cmp(ee *Entry, pinNonHTML bool) int {
-	if pinNonHTML {
+func (e *Entry) cmp(ee *Entry, pinNonHTML bool, exp time.Duration) int {
+	if pinNonHTML { // html is before non-html
+		const ct = "Content-Type"
+		const h = "text/html"
 		isHTML1 := strings.HasPrefix(
-			strings.ToLower(
-				e.Header.Get("Content-Type")), "text/html")
+			strings.ToLower(e.Header.Get(ct)), h)
 		isHTML2 := strings.HasPrefix(
-			strings.ToLower(
-				ee.Header.Get("Content-Type")), "text/html")
-		// html is before non-html
+			strings.ToLower(ee.Header.Get(ct)), h)
 		if !isHTML1 && isHTML2 {
 			return 1
 		}
 		if isHTML1 && !isHTML2 {
 			return -1
 		}
+	}
+	ex1, ex2 := e.expired(exp), ee.expired(exp)
+	if !ex1 && ex2 {
+		return 1
+	}
+	if ex1 && !ex2 {
+		return -1
 	}
 	return int(int64(e.hit.realtime()) - int64(ee.hit.realtime()))
 }
@@ -203,7 +220,6 @@ func (e *Entry) Wait(ctx context.Context) error {
 	case <-*ready:
 		return nil
 	case <-ctx.Done():
-		return errors.New(
-			"request cancelled while waiting for upstream response")
+		return errors.New("request cancelled while coalescing cache miss")
 	}
 }
